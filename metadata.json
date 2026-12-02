@@ -1,0 +1,6 @@
+{
+  "name": "METAS PRO",
+  "description": "Sistema de metas personalizadas para planejamento e cálculo de viabilidade financeira.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

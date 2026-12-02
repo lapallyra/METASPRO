@@ -1,0 +1,319 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- GLOBAL PRIMITIVES ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerified() && request.auth.uid == userId;
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerified() && request.auth.token.email in ['juualleixo@gmail.com', 'lapallyra@gmail.com'];
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() || (isVerified() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    // --- ENTITY VALIDATION BLUEPRINTS ---
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['id', 'email', 'name', 'active_plan', 'role', 'subscription_status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'email', 'name', 'active_plan', 'role', 'plan_expires_at', 'subscription_status', 'soundsEnabled', 'activeDays', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.id == request.auth.uid
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 320
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.active_plan is string && data.active_plan in ['free', 'premium']
+        && data.role is string && data.role in ['admin', 'user']
+        && data.subscription_status is string && data.subscription_status in ['active', 'trialing', 'canceled', 'expired', 'lifetime']
+        && (!('plan_expires_at' in data) || data.plan_expires_at == null || (data.plan_expires_at is string && data.plan_expires_at.size() <= 64))
+        && (!('soundsEnabled' in data) || data.soundsEnabled is bool)
+        && (!('activeDays' in data) || (
+          data.activeDays is list
+          && data.activeDays.size() <= 5000
+          && (data.activeDays.size() == 0 || (data.activeDays[0] is string && data.activeDays[0].size() <= 20))
+        ))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTransaction(data, userId) {
+      return data.keys().hasAll(['id', 'userId', 'type', 'description', 'category', 'amount', 'date', 'isRecurring', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'userId', 'type', 'description', 'category', 'amount', 'date', 'isRecurring', 'frequency', 'status', 'notes', 'paymentMethod', 'createdBy', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && isValidId(data.userId)
+        && data.userId == userId
+        && data.userId == request.auth.uid
+        && data.type is string && data.type in ['income', 'expense']
+        && data.description is string && data.description.size() >= 1 && data.description.size() <= 300
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 100
+        && data.amount is number && data.amount >= 0
+        && data.date is string && data.date.size() >= 4 && data.date.size() <= 32
+        && data.isRecurring is bool
+        && (!('frequency' in data) || data.frequency == null || (data.frequency is string && data.frequency in ['weekly', 'biweekly', 'monthly', 'yearly']))
+        && (!('status' in data) || data.status == null || (data.status is string && data.status in ['pending', 'paid', 'received', 'cancelled']))
+        && (!('notes' in data) || data.notes == null || (data.notes is string && data.notes.size() <= 1000))
+        && (!('paymentMethod' in data) || data.paymentMethod == null || (data.paymentMethod is string && data.paymentMethod.size() <= 100))
+        && (!('createdBy' in data) || data.createdBy == null || (data.createdBy is string && data.createdBy.size() <= 128))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCommitment(data, userId) {
+      return data.keys().hasAll(['id', 'userId', 'name', 'totalAmount', 'monthlyAmount', 'installments', 'installmentsPaid', 'dueDate', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'userId', 'name', 'totalAmount', 'monthlyAmount', 'installments', 'installmentsPaid', 'dueDate', 'status', 'notes', 'paymentMethod', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && isValidId(data.userId)
+        && data.userId == userId
+        && data.userId == request.auth.uid
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 200
+        && data.totalAmount is number && data.totalAmount >= 0
+        && data.monthlyAmount is number && data.monthlyAmount >= 0
+        && data.installments is number && data.installments >= 1
+        && data.installmentsPaid is number && data.installmentsPaid >= 0
+        && data.dueDate is string && data.dueDate.size() >= 1 && data.dueDate.size() <= 32
+        && (!('status' in data) || data.status == null || (data.status is string && data.status in ['pending', 'paid', 'received', 'cancelled']))
+        && (!('notes' in data) || data.notes == null || (data.notes is string && data.notes.size() <= 1000))
+        && (!('paymentMethod' in data) || data.paymentMethod == null || (data.paymentMethod is string && data.paymentMethod.size() <= 100))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidGoal(data, userId) {
+      return data.keys().hasAll(['id', 'userId', 'name', 'priority', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'userId', 'name', 'targetAmount', 'originalTargetAmount', 'targetDate', 'priority', 'method', 'strategy', 'contributions', 'deposits', 'imageUrl', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && isValidId(data.userId)
+        && data.userId == userId
+        && data.userId == request.auth.uid
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 200
+        && (!('targetAmount' in data) || data.targetAmount == null || (data.targetAmount is number && data.targetAmount >= 0))
+        && (!('originalTargetAmount' in data) || data.originalTargetAmount == null || (data.originalTargetAmount is number && data.originalTargetAmount >= 0))
+        && (!('targetDate' in data) || data.targetDate == null || (data.targetDate is string && data.targetDate.size() <= 32))
+        && data.priority is string && data.priority in ['low', 'medium', 'high']
+        && (!('method' in data) || data.method == null || (data.method is string && data.method in ['traditional', 'flexible']))
+        && (!('strategy' in data) || data.strategy == null || (data.strategy is string && data.strategy in ['low', 'balanced', 'high']))
+        && (!('contributions' in data) || data.contributions == null || (
+          data.contributions is list
+          && data.contributions.size() <= 200
+          && (data.contributions.size() == 0 || (
+            data.contributions[0] is map
+            && data.contributions[0].keys().hasAll(['memberName', 'amount'])
+            && data.contributions[0].keys().hasOnly(['memberName', 'amount'])
+            && data.contributions[0].memberName is string
+            && data.contributions[0].memberName.size() <= 120
+            && data.contributions[0].amount is number
+          ))
+        ))
+        && (!('deposits' in data) || data.deposits == null || (
+          data.deposits is list
+          && data.deposits.size() <= 3000
+          && (data.deposits.size() == 0 || (
+            data.deposits[0] is map
+            && data.deposits[0].keys().hasAll(['id', 'value', 'deposited'])
+            && data.deposits[0].keys().hasOnly(['id', 'value', 'deposited'])
+            && data.deposits[0].id is string
+            && data.deposits[0].id.size() <= 128
+            && data.deposits[0].value is number
+            && data.deposits[0].deposited is bool
+          ))
+        ))
+        && (!('imageUrl' in data) || data.imageUrl == null || (data.imageUrl is string && data.imageUrl.size() <= 500000))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserAchievement(data, userId) {
+      return data.keys().hasAll(['id', 'userId', 'achievementId', 'progress', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'userId', 'achievementId', 'progress', 'unlockedAt', 'updatedAt'])
+        && isValidId(data.id)
+        && isValidId(data.userId)
+        && isValidId(data.achievementId)
+        && data.userId == userId
+        && data.userId == request.auth.uid
+        && data.progress is number && data.progress >= 0
+        && (!('unlockedAt' in data) || data.unlockedAt == null || (data.unlockedAt is string && data.unlockedAt.size() <= 64))
+        && data.updatedAt is timestamp;
+    }
+
+    // --- TEST CONNECTION ENDPOINT ---
+    match /test/connection {
+      allow get: if isSignedIn();
+    }
+
+    // --- ADMINS LOOKUP ---
+    match /admins/{adminId} {
+      allow get: if isOwner(adminId) && isValidId(adminId);
+    }
+
+    // --- USERS & SUBCOLLECTIONS ---
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin() && resource.data.id is string;
+
+      allow create: if isOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && incoming().active_plan == 'free'
+        && (incoming().role == 'user' || isBootstrappedAdmin());
+
+      allow update: if isValidId(userId)
+        && (isOwner(userId) || isAdmin())
+        && isValidUserProfile(incoming())
+        && incoming().id == existing().id
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            incoming().role == existing().role
+            && incoming().active_plan == existing().active_plan
+            && incoming().subscription_status == existing().subscription_status
+            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'soundsEnabled', 'activeDays', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isAdmin() && isValidId(userId);
+
+      // Transactions Subcollection
+      match /transactions/{transactionId} {
+        allow get: if isOwner(userId) && isValidId(transactionId);
+        allow list: if isVerified() && request.auth.uid == userId && resource.data.userId == request.auth.uid;
+
+        allow create: if isOwner(userId)
+          && isValidId(transactionId)
+          && isValidTransaction(incoming(), userId)
+          && incoming().id == transactionId
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow update: if isOwner(userId)
+          && isValidId(transactionId)
+          && isValidTransaction(incoming(), userId)
+          && incoming().id == existing().id
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            isAdmin()
+            || incoming().diff(existing()).affectedKeys().hasOnly(['type', 'description', 'category', 'amount', 'date', 'isRecurring', 'frequency', 'status', 'notes', 'paymentMethod', 'updatedAt'])
+          );
+
+        allow delete: if isOwner(userId) && isValidId(transactionId);
+      }
+
+      // Commitments Subcollection
+      match /commitments/{commitmentId} {
+        allow get: if isOwner(userId) && isValidId(commitmentId);
+        allow list: if isVerified() && request.auth.uid == userId && resource.data.userId == request.auth.uid;
+
+        allow create: if isOwner(userId)
+          && isValidId(commitmentId)
+          && isValidCommitment(incoming(), userId)
+          && incoming().id == commitmentId
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow update: if isOwner(userId)
+          && isValidId(commitmentId)
+          && isValidCommitment(incoming(), userId)
+          && incoming().id == existing().id
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            isAdmin()
+            || incoming().diff(existing()).affectedKeys().hasOnly(['name', 'totalAmount', 'monthlyAmount', 'installments', 'installmentsPaid', 'dueDate', 'status', 'notes', 'paymentMethod', 'updatedAt'])
+          );
+
+        allow delete: if isOwner(userId) && isValidId(commitmentId);
+      }
+
+      // Goals Subcollection
+      match /goals/{goalId} {
+        allow get: if isOwner(userId) && isValidId(goalId);
+        allow list: if isVerified() && request.auth.uid == userId && resource.data.userId == request.auth.uid;
+
+        allow create: if isOwner(userId)
+          && isValidId(goalId)
+          && isValidGoal(incoming(), userId)
+          && incoming().id == goalId
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow update: if isOwner(userId)
+          && isValidId(goalId)
+          && isValidGoal(incoming(), userId)
+          && incoming().id == existing().id
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            isAdmin()
+            || incoming().diff(existing()).affectedKeys().hasOnly(['name', 'targetAmount', 'originalTargetAmount', 'targetDate', 'priority', 'method', 'strategy', 'contributions', 'deposits', 'imageUrl', 'updatedAt'])
+          );
+
+        allow delete: if isOwner(userId) && isValidId(goalId);
+      }
+
+      // User Achievements Subcollection
+      match /userAchievements/{achievementId} {
+        allow get: if isOwner(userId) && isValidId(achievementId);
+        allow list: if isVerified() && request.auth.uid == userId && resource.data.userId == request.auth.uid;
+
+        allow create: if isOwner(userId)
+          && isValidId(achievementId)
+          && isValidUserAchievement(incoming(), userId)
+          && incoming().id == achievementId
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow update: if isOwner(userId)
+          && isValidId(achievementId)
+          && isValidUserAchievement(incoming(), userId)
+          && incoming().id == existing().id
+          && incoming().userId == existing().userId
+          && incoming().achievementId == existing().achievementId
+          && incoming().updatedAt == request.time
+          && (!('unlockedAt' in existing()) || existing().unlockedAt == null || incoming().unlockedAt == existing().unlockedAt)
+          && (
+            isAdmin()
+            || incoming().diff(existing()).affectedKeys().hasOnly(['progress', 'unlockedAt', 'updatedAt'])
+          );
+
+        allow delete: if isOwner(userId) && isValidId(achievementId);
+      }
+    }
+  }
+}
